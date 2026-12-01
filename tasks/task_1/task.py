@@ -68,13 +68,18 @@ class FlowMonitorApp(ForwardingSwitch):
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
-        """TODO: process stats reply, including OFPMPF_REPLY_MORE fragments.
-
-        Ignore late responses to obsolete requests. Use forwarding_counters()
-        to convert OFPFlowStats to FlowCounter objects. Then call:
-            self.publish_sample(dpid, time.monotonic(), flow_counters)
-        """
-        pass
+        """Assemble multipart replies by xid and publish one sample."""
+        msg = ev.msg
+        dpid = msg.datapath.id
+        pending = self._pending.get(dpid)
+        if pending is None or msg.xid != pending['xid']:
+            return  # late reply to an obsolete request
+        pending['parts'].append(msg.body)
+        if msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
+            return  # more fragments of this reply are still coming
+        self._pending.pop(dpid, None)
+        stats = [flow for part in pending['parts'] for flow in part]
+        self.publish_sample(dpid, time.monotonic(), forwarding_counters(stats))
 
     def publish_sample(self, dpid, timestamp, flow_counters):
         rates = self.tracker.update(dpid, timestamp, flow_counters)
