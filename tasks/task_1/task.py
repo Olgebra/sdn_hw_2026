@@ -16,7 +16,7 @@ from os_ken.controller import ofp_event
 from os_ken.controller.handler import MAIN_DISPATCHER, set_ev_cls
 from os_ken.lib import hub
 
-from common.forwarding import ForwardingSwitch
+from common.forwarding import FORWARD_COOKIE, FULL_COOKIE_MASK, ForwardingSwitch
 from common.metrics import MetricsPublisher
 from common.ofp_helpers import forwarding_counters
 from tasks.task_1.monitor import FlowRateTracker
@@ -29,7 +29,7 @@ class FlowMonitorApp(ForwardingSwitch):
         super().__init__(*args, **kwargs)
         self.tracker = FlowRateTracker()
         self.metrics = MetricsPublisher(ROOT / CONFIG['metrics_path'])
-        self._pending = {}  # optional: assemble OFP multipart replies by xid
+        self._pending = {}  # dpid -> {'xid', 'parts'} of the outstanding request
         self._poll_thread = hub.spawn(self._poll_loop)
 
     def on_switch_reset(self, dpid):
@@ -45,13 +45,26 @@ class FlowMonitorApp(ForwardingSwitch):
             hub.sleep(float(CONFIG['poll_interval']))
 
     def request_stats(self, datapath):
-        """TODO: periodically send OFPFlowStatsRequest to a switch.
+        """Send OFPFlowStatsRequest unless the previous one is still outstanding."""
+        dpid = datapath.id
+        if dpid in self._pending:
+            return  # previous request is still outstanding
 
-        Request only the IPv4 forwarding rules (FORWARD_COOKIE) where possible.
-        Do not send a new request if the previous one is still outstanding,
-        unless it has timed out.
-        """
-        pass
+        ofp = datapath.ofproto
+        parser = datapath.ofproto_parser
+        msg = parser.OFPFlowStatsRequest(
+            datapath=datapath,
+            flags=0,
+            table_id=ofp.OFPTT_ALL,
+            out_port=ofp.OFPP_ANY,
+            out_group=ofp.OFPG_ANY,
+            cookie=FORWARD_COOKIE,
+            cookie_mask=FULL_COOKIE_MASK,
+            match=parser.OFPMatch(),
+        )
+        xid = datapath.set_xid(msg)
+        datapath.send_msg(msg)
+        self._pending[dpid] = {'xid': xid, 'parts': []}
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
