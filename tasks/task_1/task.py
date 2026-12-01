@@ -23,13 +23,15 @@ from tasks.task_1.monitor import FlowRateTracker
 
 CONFIG = json.loads((ROOT / 'config/monitor.json').read_text(encoding='utf-8'))
 
+REQUEST_TIMEOUT = 5.0  # seconds; a lost reply must not stall the next polls
+
 
 class FlowMonitorApp(ForwardingSwitch):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.tracker = FlowRateTracker()
         self.metrics = MetricsPublisher(ROOT / CONFIG['metrics_path'])
-        self._pending = {}  # dpid -> {'xid', 'parts'} of the outstanding request
+        self._pending = {}  # dpid -> {'xid', 'parts', 'deadline'} for multipart replies
         self._poll_thread = hub.spawn(self._poll_loop)
 
     def on_switch_reset(self, dpid):
@@ -45,10 +47,18 @@ class FlowMonitorApp(ForwardingSwitch):
             hub.sleep(float(CONFIG['poll_interval']))
 
     def request_stats(self, datapath):
-        """Send OFPFlowStatsRequest unless the previous one is still outstanding."""
+        """Send OFPFlowStatsRequest unless the previous one is still alive."""
         dpid = datapath.id
-        if dpid in self._pending:
-            return  # previous request is still outstanding
+        now = time.monotonic()
+        pending = self._pending.get(dpid)
+        if pending is not None:
+            if now < pending['deadline']:
+                return  # previous request is still outstanding
+            self.logger.warning(
+                'dpid=%s stats request xid=%s timed out, re-polling',
+                dpid, pending['xid'],
+            )
+            self._pending.pop(dpid, None)
 
         ofp = datapath.ofproto
         parser = datapath.ofproto_parser
@@ -64,7 +74,11 @@ class FlowMonitorApp(ForwardingSwitch):
         )
         xid = datapath.set_xid(msg)
         datapath.send_msg(msg)
-        self._pending[dpid] = {'xid': xid, 'parts': []}
+        self._pending[dpid] = {
+            'xid': xid,
+            'parts': [],
+            'deadline': now + REQUEST_TIMEOUT,
+        }
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
@@ -73,7 +87,7 @@ class FlowMonitorApp(ForwardingSwitch):
         dpid = msg.datapath.id
         pending = self._pending.get(dpid)
         if pending is None or msg.xid != pending['xid']:
-            return  # late reply to an obsolete request
+            return  # late reply to an obsolete or timed-out request
         pending['parts'].append(msg.body)
         if msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
             return  # more fragments of this reply are still coming
