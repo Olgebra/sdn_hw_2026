@@ -27,44 +27,52 @@ class FlowRateTracker:
         * Handle flow deletion, counter resets and non-increasing timestamps.
         * Do not mix different switch DPIDs.
         """
-        current = {}
-        totals: dict[str, list[int]] = {}
-        for flow in flows:
-            current[flow.flow_id] = (flow.src_ip, flow.packets, flow.bytes, flow.duration)
-            entry = totals.setdefault(flow.src_ip, [0, 0])
-            entry[0] += flow.packets
-            entry[1] += flow.bytes
-
         state = self._switches.get(dpid)
         if state is None:
-            # First snapshot for this switch is only a baseline.
-            self._switches[dpid] = {'timestamp': timestamp, 'flows': current}
-            return {
-                src_ip: SourceRate(packets, nbytes, 0.0, 0.0)
-                for src_ip, (packets, nbytes) in totals.items()
-            }
+            state = {'timestamp': timestamp, 'flows': {}}
+            self._switches[dpid] = state
+            previous = {}
+            previous_ts = timestamp
+        else:
+            previous = state['flows']
+            previous_ts = state['timestamp']
 
-        previous = state['flows']
-        dt = timestamp - state['timestamp']
-        deltas: dict[str, list[int]] = {}
-        for flow_id, (src_ip, packets, nbytes, _duration) in current.items():
-            old = previous.get(flow_id)
-            if old is None or dt <= 0:
-                continue
-            entry = deltas.setdefault(src_ip, [0, 0])
-            entry[0] += max(packets - old[1], 0)
-            entry[1] += max(nbytes - old[2], 0)
+        dt = timestamp - previous_ts
+        # src_ip -> [packets, bytes, delta_packets, delta_bytes]
+        totals: dict[str, list[int]] = {}
+        current: dict[str, tuple] = {}
+        for flow in flows:
+            entry = totals.setdefault(flow.src_ip, [0, 0, 0, 0])
+            entry[0] += flow.packets
+            entry[1] += flow.bytes
+            current[flow.flow_id] = (flow.src_ip, flow.packets, flow.bytes, flow.duration)
+            old = previous.get(flow.flow_id)
+            if old is None:
+                continue  # newly installed flow has no baseline yet
+            if (
+                flow.duration is not None
+                and old[3] is not None
+                and flow.duration < old[3]
+            ):
+                continue  # same match reinstalled, counters restarted from zero
+            delta_packets = flow.packets - old[1]
+            delta_bytes = flow.bytes - old[2]
+            if delta_packets > 0:
+                entry[2] += delta_packets
+            if delta_bytes > 0:
+                entry[3] += delta_bytes
 
         rates = {}
-        for src_ip, (packets, nbytes) in totals.items():
-            delta_packets, delta_bytes = deltas.get(src_ip, [0, 0])
+        for src_ip, (packets, nbytes, delta_packets, delta_bytes) in totals.items():
             if dt > 0:
                 pps = delta_packets / dt
                 bps = delta_bytes * 8 / dt
             else:
                 pps = 0.0
                 bps = 0.0
-            rates[src_ip] = SourceRate(packets, nbytes, pps, bps)
+            rates[src_ip] = SourceRate(
+                packets=packets, bytes=nbytes, pps=pps, bps=bps
+            )
 
         state['flows'] = current
         state['timestamp'] = timestamp
