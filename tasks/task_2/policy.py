@@ -53,6 +53,7 @@ class PolicyEngine:
         A different source or switch must not be affected.
         """
         blocks = self._blocks.setdefault(dpid, {})
+        self._prune(blocks, timestamp)
         decisions = []
         for src_ip, rate in rates.items():
             rule = self._rules.get(src_ip)
@@ -68,10 +69,20 @@ class PolicyEngine:
 
     def active(self, dpid: int, timestamp: float) -> list[dict]:
         """Return active blocks as [{'src_ip': ..., 'until': ...}, ...]."""
-        # TODO
-        return []
+        blocks = self._blocks.get(dpid)
+        if not blocks:
+            return []
+        self._prune(blocks, timestamp)
+        return [
+            {'src_ip': src_ip, 'until': until}
+            for src_ip, until in sorted(blocks.items())
+        ]
 
     def reset(self, dpid: int) -> None:
         """Forget blocks after disconnect/reconnect of this switch."""
-        # TODO
-        pass
+        self._blocks.pop(dpid, None)
+
+    @staticmethod
+    def _prune(blocks: dict, timestamp: float) -> None:
+        for src_ip in [ip for ip, until in blocks.items() if until <= timestamp]:
+            del blocks[src_ip]
