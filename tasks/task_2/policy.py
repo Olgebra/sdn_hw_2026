@@ -52,8 +52,19 @@ class PolicyEngine:
         No duplicate blocks while block_seconds has not elapsed.
         A different source or switch must not be affected.
         """
-        # TODO
-        return []
+        blocks = self._blocks.setdefault(dpid, {})
+        decisions = []
+        for src_ip, rate in rates.items():
+            rule = self._rules.get(src_ip)
+            if rule is None or src_ip in blocks:
+                continue
+            max_pps, block_seconds = rule
+            if rate.pps > max_pps:
+                blocks[src_ip] = timestamp + block_seconds
+                decisions.append(BlockDecision(
+                    dpid=dpid, src_ip=src_ip, block_seconds=block_seconds,
+                ))
+        return decisions
 
     def active(self, dpid: int, timestamp: float) -> list[dict]:
         """Return active blocks as [{'src_ip': ..., 'until': ...}, ...]."""
