@@ -28,8 +28,11 @@ class AnomalyDetectionApp(FlowMonitorApp):
             self.policy.reset(dpid)
 
     def after_rates(self, dpid, timestamp, rates):
-        """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        """Install drop flows for sources that exceeded their pps threshold."""
+        datapath = self.datapaths.get(dpid)
+        for decision in self.policy.evaluate(dpid, timestamp, rates):
+            if datapath is not None:
+                self.install_block(datapath, decision.src_ip, decision.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
         """TODO: send a higher-priority IPv4 src drop flow.
