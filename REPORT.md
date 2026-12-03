@@ -149,3 +149,68 @@ forwarding-правила остались:
  cookie=0x53444e2026, duration=19.678s, table=0, n_packets=217, n_bytes=21266, priority=100,ip,in_port="s1-eth4",dl_dst=00:00:00:00:00:01,nw_src=10.0.0.4 actions=output:"s1-eth1"
  cookie=0x0, duration=21.691s, table=0, n_packets=34, n_bytes=2708, priority=0 actions=CONTROLLER:65535
 ```
+
+## Как запускать
+
+Окружение: Ubuntu 22.04, Python 3.10/3.11, OVS и Mininet из apt, права root для
+Mininet. Команды выполняются из корня репозитория.
+
+```bash
+sudo apt-get install -y openvswitch-switch mininet iputils-ping python3-venv
+sudo systemctl enable --now openvswitch-switch
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+
+# unit-тесты (root не нужен)
+python3 -m pytest -q
+```
+
+Контроллер задания 1, терминал 1:
+
+```bash
+source .venv/bin/activate
+osken-manager --ofp-tcp-listen-port 6653 tasks/task_1/task.py
+```
+
+Задание 2 — то же самое с `tasks/task_2/task.py` (не запускать оба сразу на порту 6653).
+
+Mininet, терминал 2:
+
+```bash
+sudo "$(which python3)" tasks/task_1/mininet_cli.py   # для задания 2: tasks/task_2/mininet_cli.py
+```
+
+В CLI Mininet:
+
+```text
+mininet> pingall
+mininet> h1 ping -i 0.01 -c 300 10.0.0.4        # небольшая интенсивность
+mininet> h1 ping -i 0.005 -c 800 10.0.0.4       # ~200 pps, для задания 2 превысит порог 40 pps
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+```
+
+Метрики, терминал 3:
+
+```bash
+watch -n 1 cat runtime/metrics.json
+```
+
+Сетевой smoke-test (контроллер уже должен быть запущен):
+
+```bash
+sudo "$(which python3)" tests/integration/check_live.py --task 1
+sudo "$(which python3)" tests/integration/check_live.py --task 2
+```
+
+Ожидаемый результат: для задания 1 в `runtime/metrics.json` у активного
+источника положительный `pps`; для задания 2 — `PASS: temporary drop rule
+installed for anomalous source`, в `dump-flows` на время блокировки видна строка
+`priority=300 ... nw_src=10.0.0.1 ... actions=drop`, после `hard_timeout` она
+исчезает.
+
+Очистка после прерванного запуска Mininet:
+
+```bash
+sudo mn -c
+```
